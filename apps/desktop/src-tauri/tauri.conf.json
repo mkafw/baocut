@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BaoCut",
+  "version": "3.23.1",
+  "identifier": "com.baocut.desktop",
+  "build": {
+    "frontendDist": "../../../packages/ui/dist-tauri/",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build:tauri-ui",
+    "beforeDevCommand": "npm run dev:tauri-ui"
+  },
+  "app": {
+    "windows": [{ "title": "BaoCut", "width": 1400, "height": 900 }],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "icon": ["icons/icon.png"]
+  }
+}
