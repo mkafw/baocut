@@ -1,0 +1,62 @@
+name: Linux Build (verify)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: linux-build
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24.22.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: npm
+
+      - name: Set up Rust (stable + wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Linux native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake clang libclang-dev pkg-config build-essential ffmpeg
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Doctor
+        run: npm run doctor
+
+      - name: Setup (build engine + audiocpp + wasm)
+        run: npm run setup
+
+      - name: Build desktop (electron-vite)
+        run: npm run build
+
+      - name: Smoke test headless CLI (runtime)
+        run: |
+          set +e
+          BAOCUT_HOME=.dev/baocut-home timeout 120 npm run cli -- status 2>&1 | head -40
+          echo "CLI exit: $?"
+        continue-on-error: true
+
+      - name: Upload build logs / outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baocut-linux-logs
+          path: |
+            .dev/
+            apps/desktop/out/
+          if-no-files-found: warn
+          retention-days: 7
