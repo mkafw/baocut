@@ -57,10 +57,10 @@ jobs:
           ls packages/ui/dist-tauri/
           echo "Tauri renderer OK"
 
-      - name: cargo check (Tauri shell compiles)
+      - name: cargo test (M3 connection tests + shell compiles)
         run: |
           cd apps/desktop/src-tauri
-          cargo check
+          cargo test
 
       - name: Upload Tauri renderer + logs
         if: always()
