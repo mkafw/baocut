@@ -1,0 +1,68 @@
+name: Linux Tauri Build (verify M2)
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: linux-tauri-build
+  cancel-in-progress: true
+
+jobs:
+  tauri:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: linux-tauri
+
+      - name: Set up Node 24.22.1
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: npm
+
+      - name: Set up Rust (stable + wasm32)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Tauri Linux native deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            cmake clang pkg-config ffmpeg
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build WASM (editor-wasm + preview fonts)
+        run: npm run build:wasm
+
+      - name: Build Tauri renderer (pure Vite)
+        run: |
+          cd apps/desktop
+          npm run build:tauri-ui
+
+      - name: Verify renderer output
+        run: |
+          test -f packages/ui/dist-tauri/index.html && echo "index.html OK"
+          ls packages/ui/dist-tauri/assets/ | head -3
+
+      - name: cargo check (Tauri shell compiles)
+        run: |
+          cd apps/desktop/src-tauri
+          cargo check
+
+      - name: Upload Tauri renderer + logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baocut-tauri-linux
+          path: |
+            packages/ui/dist-tauri/
+          if-no-files-found: warn
+          retention-days: 7
