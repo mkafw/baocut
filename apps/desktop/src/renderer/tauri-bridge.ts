@@ -54,9 +54,11 @@ export function buildTauriHost(): HostBridge {
     supportsImageAttachments: false,
     supportsFileAttachments: false,
 
-    // M3: Runtime 生命周期握手（连接本机 Runtime 服务）。M2 先抛错，界面走「连接失败」态。
+    // M3: Runtime 生命周期握手。读 `<home>/runtime.json` 并验证 pid 存活，返回 {endpoint, token}。
+    // 约定 Runtime 已由外部（开发态 `npm run runtime`，或另一个实例）跑起来；`NOT_RUNNING` 时
+    // 界面走「连接失败/引导」态。自动拉起 Runtime 是后续里程碑。
     getConnection(): Promise<{ endpoint: string; token: string }> {
-      return Promise.reject(new Error('M3: getConnection not implemented in Tauri shell yet'));
+      return invoke<{ endpoint: string; token: string }>('get_connection');
     },
 
     pickDirectory(options?: { title?: string }): Promise<string | null> {
