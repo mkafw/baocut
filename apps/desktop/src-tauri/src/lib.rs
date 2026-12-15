@@ -107,7 +107,7 @@ fn ping() -> &'static str {
 // 自动拉起 Runtime 是 M3.5：当前约定 Runtime 已由外部跑起来（例如开发态 `npm run runtime`，
 // 或另一个实例），Tauri 壳只负责「发现并验证」。发现文件里有令牌，读取时别打印。
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, Debug)]
 struct ConnectionTarget {
     endpoint: String,
     token: String,
