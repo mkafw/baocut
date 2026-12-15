@@ -202,7 +202,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ping,
             write_recording,
-            write_image_ref,
+            set_locale,
             set_locale
             get_connection
         ])
