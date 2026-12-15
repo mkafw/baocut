@@ -8,7 +8,7 @@
     "predev": "install-electron",
     "dev": "node tools/dev-runner.mjs",
     "build": "electron-vite build",
-    "build:tauri-ui": "vite build --config tauri-vite.config.ts && cp packages/ui/dist-tauri/index-tauri.html packages/ui/dist-tauri/index.html",
+    "build:tauri-ui": "vite build --config tauri-vite.config.ts && cp ../../packages/ui/dist-tauri/index-tauri.html ../../packages/ui/dist-tauri/index.html",
     "start": "electron-vite preview",
     "dev:tauri-ui": "vite --config tauri-vite.config.ts",
     "tauri": "tauri"
