@@ -54,11 +54,15 @@ export function buildTauriHost(): HostBridge {
     supportsImageAttachments: false,
     supportsFileAttachments: false,
 
-    // M3: Runtime 生命周期握手。读 `<home>/runtime.json` 并验证 pid 存活，返回 {endpoint, token}。
-    // 约定 Runtime 已由外部（开发态 `npm run runtime`，或另一个实例）跑起来；`NOT_RUNNING` 时
-    // 界面走「连接失败/引导」态。自动拉起 Runtime 是后续里程碑。
-    getConnection(): Promise<{ endpoint: string; token: string }> {
-      return invoke<{ endpoint: string; token: string }>('get_connection');
+    // M3/M3.5: Runtime 生命周期握手。先读 `<home>/runtime.json` 并验证 pid 存活；连不上就
+    // 调 `ensure_runtime` 拉起一个（复刻 Electron 的 runtime-supervisor spawn），等它写出
+    // 发现信息后返回 {endpoint, token}。两者都失败时界面走「连接失败/引导」态。
+    async getConnection(): Promise<{ endpoint: string; token: string }> {
+      try {
+        return await invoke<{ endpoint: string; token: string }>('get_connection');
+      } catch {
+        return await invoke<{ endpoint: string; token: string }>('ensure_runtime');
+      }
     },
 
     pickDirectory(options?: { title?: string }): Promise<string | null> {

@@ -146,6 +146,141 @@ fn get_connection() -> Result<ConnectionTarget, String> {
     read_connection(&runtime_home())
 }
 
+// ---- M3.5: 自动拉起 Runtime ----
+//
+// 复刻 Electron 的 `runtime-supervisor.ts` `#spawn`：用 node 跑构建出来的 Runtime 入口
+// （`out/main/runtime.js`），告诉它 Home 与凭据后端，然后轮询发现文件直到取到 `{endpoint, token}`。
+// 子进程的 stdio 全接 null（不回读 stdout），它不会因 SIGPIPE 死掉；`ensure_runtime` 返回后它
+// 留在后台继续服务——Runtime 本来就是长驻的（发现文件为此设计）。
+//
+// 与 Electron 版的两点简化：不回读 stdout 的 `{type:'ready'}` 消息（改轮询发现文件，效果等价、
+// 更省）；不复刻 IPC 停它/替换它的那套（留给 M4）。启动超时对齐 READY_TIMEOUT_MS（30 秒）。
+
+/// Runtime Home 下的项目目录（照 `resolveRuntimeHome`：默认 Home 时是 `~/BaoCut`）。
+fn projects_dir(home: &std::path::Path, user_home: &std::path::Path) -> PathBuf {
+    if let Ok(explicit) = std::env::var("BAOCUT_PROJECTS_DIR") {
+        return PathBuf::from(explicit);
+    }
+    if home == user_home.join(".baocut") {
+        return user_home.join("BaoCut");
+    }
+    home.join("projects")
+}
+
+fn credential_store() -> String {
+    std::env::var("BAOCUT_CREDENTIAL_STORE").unwrap_or_else(|_| "file".to_string())
+}
+
+fn node_exe() -> String {
+    std::env::var("BAOCUT_NODE").unwrap_or_else(|_| "node".to_string())
+}
+
+/// 候选的 Runtime 入口（开发态构建产物），相对 CWD 与源码目录各试一遍。
+fn runtime_entry_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let relative = [
+        "apps/desktop/out/main/runtime.js",
+        "apps/desktop/dist/main/runtime.js",
+        "out/main/runtime.js",
+        "../out/main/runtime.js",
+        "../../out/main/runtime.js",
+        "apps/desktop/out/runtime/runtime.js",
+    ];
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    for r in relative {
+        out.push(cwd.join(r));
+    }
+    if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
+        let src_tauri = PathBuf::from(manifest);
+        for r in ["../out/main/runtime.js", "../../out/main/runtime.js"] {
+            out.push(src_tauri.join(r));
+        }
+    }
+    out
+}
+
+/// 解析入口（纯函数，便于测试）：`explicit` 优先，否则在候选里找第一个存在的。
+fn entry_from(explicit: Option<&std::path::Path>, candidates: &[PathBuf]) -> Result<PathBuf, String> {
+    if let Some(explicit) = explicit {
+        if explicit.exists() {
+            return Ok(explicit.to_path_buf());
+        }
+        return Err(format!("BAOCUT_RUNTIME_ENTRY 指定的入口不存在: {}", explicit.display()));
+    }
+    for c in candidates {
+        if c.exists() {
+            return Ok(c.clone());
+        }
+    }
+    Err(format!(
+        "找不到 Runtime 入口（试了 {} 个候选；可用 BAOCUT_RUNTIME_ENTRY 指定，或先 `npm run build` 生成 out/main/runtime.js）",
+        candidates.len()
+    ))
+}
+
+/// 解析 Runtime 入口：`BAOCUT_RUNTIME_ENTRY` 优先，否则在候选里找第一个存在的。
+fn resolve_runtime_entry() -> Result<PathBuf, String> {
+    let explicit = std::env::var_os("BAOCUT_RUNTIME_ENTRY").map(PathBuf::from);
+    entry_from(explicit.as_deref(), &runtime_entry_candidates())
+}
+
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 拉起 Runtime 并等它写出发现信息；成功后 Runtime 留在后台服务。
+fn ensure_runtime_with(home: &std::path::Path, entry: &std::path::Path) -> Result<ConnectionTarget, String> {
+    if let Ok(target) = read_connection(home) {
+        return Ok(target);
+    }
+    let user_home = std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
+    let node = node_exe();
+    let mut cmd = std::process::Command::new(&node);
+    cmd.arg(entry)
+        .arg("--quiet")
+        .arg("--credential-store")
+        .arg(credential_store());
+    cmd.env("BAOCUT_HOME", home);
+    cmd.env("BAOCUT_PROJECTS_DIR", projects_dir(home, &user_home));
+    if let Ok(origins) = std::env::var("BAOCUT_ALLOWED_ORIGINS") {
+        cmd.env("BAOCUT_ALLOWED_ORIGINS", origins);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("拉起 Runtime 失败（{node} {}）: {}", entry.display(), e))?;
+
+    let deadline = std::time::Instant::now() + READY_TIMEOUT;
+    loop {
+        if let Ok(target) = read_connection(home) {
+            return Ok(target);
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            return Err("Runtime 启动超时（30 秒内未写出发现信息）".to_string());
+        }
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) if status.code() == Some(3) => {
+                // 3：同一个 Home 已有 Runtime 在跑，读它的发现信息即可。
+                return read_connection(home);
+            }
+            Some(status) => return Err(format!("Runtime 进程退出（code {:?}）", status.code())),
+            None => std::thread::sleep(std::time::Duration::from_millis(500)),
+        }
+    }
+}
+
+/// `HostBridge` 用的：能连就返回现有连接，连不上就拉起一个 Runtime 再连。
+#[tauri::command]
+fn ensure_runtime() -> Result<ConnectionTarget, String> {
+    let home = runtime_home();
+    if let Ok(target) = read_connection(&home) {
+        return Ok(target);
+    }
+    let entry = resolve_runtime_entry()?;
+    ensure_runtime_with(&home, &entry)
+}
+
 #[cfg(test)]
 mod connection_tests {
     use super::*;
@@ -203,8 +338,92 @@ pub fn run() {
             ping,
             write_recording,
             set_locale,
-            get_connection
+            get_connection,
+            ensure_runtime
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod ensure_runtime_tests {
+    use super::*;
+
+    fn has_node() -> bool {
+        std::process::Command::new(node_exe())
+            .arg("--version")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn resolves_explicit_entry() {
+        let dir = std::env::temp_dir().join(format!("baocut-entry-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("runtime.js");
+        fs::write(&entry, "").unwrap();
+        let resolved = entry_from(Some(&entry), &[]).expect("显式入口应命中");
+        assert_eq!(resolved, entry);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_missing_explicit_entry() {
+        let err = entry_from(Some(std::path::Path::new("/nonexistent/no-such-runtime.js")), &[])
+            .unwrap_err();
+        assert!(err.contains("不存在"), "应报入口不存在，实际: {err}");
+    }
+
+    #[test]
+    fn falls_back_to_candidate() {
+        let dir = std::env::temp_dir().join(format!("baocut-cand-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let hit = dir.join("runtime.js");
+        fs::write(&hit, "").unwrap();
+        let resolved = entry_from(None, &[hit.clone()]).expect("候选应命中");
+        assert_eq!(resolved, hit);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawns_runtime_and_reads_discovery() {
+        if !has_node() {
+            eprintln!("skip: 没有 node，跳过拉起 Runtime 的测试");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("baocut-ensure-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let entry = dir.join("runtime.js");
+        // 假的 Runtime：写出发现信息，然后一直挂着（和真的一样是长驻服务）。
+        fs::write(
+            &entry,
+            r#"
+const fs = require('fs');
+const path = require('path');
+const home = process.env.BAOCUT_HOME;
+fs.mkdirSync(home, { recursive: true });
+fs.writeFileSync(path.join(home, 'runtime.json'), JSON.stringify({
+  endpoint: 'ws://127.0.0.1:9999/ws', token: 'tauritok', pid: process.pid,
+}));
+fs.writeFileSync(path.join(home, 'child.pid'), String(process.pid));
+setInterval(() => {}, 1000);
+"#,
+        )
+        .unwrap();
+
+        let target = ensure_runtime_with(&home, &entry).expect("应当拉起 Runtime 并读到发现信息");
+        assert_eq!(target.endpoint, "ws://127.0.0.1:9999/ws");
+        assert_eq!(target.token, "tauritok");
+
+        // 收尾：杀掉测试拉起的 node。
+        if let Ok(pid) = fs::read_to_string(home.join("child.pid")) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
