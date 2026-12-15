@@ -2,14 +2,17 @@
   "name": "@baocut/desktop",
   "version": "3.23.1",
   "private": true,
-  "description": "BaoCut desktop app (Electron)",
+  "description": "BaoCut desktop app (Electron + Tauri/Linux shell)",
   "main": "out/main/index.js",
   "scripts": {
     "predev": "install-electron",
     "dev": "node tools/dev-runner.mjs",
     "build": "electron-vite build",
     "prestart": "install-electron",
-    "start": "electron-vite preview"
+    "start": "electron-vite preview",
+    "build:tauri-ui": "vite build --config tauri-vite.config.ts",
+    "dev:tauri-ui": "vite --config tauri-vite.config.ts",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@baocut/client": "*",
@@ -17,6 +20,11 @@
     "@baocut/runtime": "*",
     "@baocut/runtime-storage": "*",
     "@baocut/ui": "*",
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2",
+    "@tauri-apps/plugin-fs": "^2",
+    "@tauri-apps/plugin-notification": "^2",
+    "@tauri-apps/plugin-opener": "^2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "ws": "^8.22.0",
@@ -24,6 +32,7 @@
   },
   "devDependencies": {
     "@react-aria/optimize-locales-plugin": "^2.0.2",
+    "@tauri-apps/cli": "^2",
     "@vitejs/plugin-react": "^5.2.0",
     "electron": "^44.9.3",
     "electron-builder": "^26.15.3",

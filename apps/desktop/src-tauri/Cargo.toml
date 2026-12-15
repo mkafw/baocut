@@ -3,12 +3,21 @@ name = "baocut-tauri"
 version = "3.23.1"
 edition = "2021"
 
+# Standalone Tauri shell: it is not a member of the repo workspace (the workspace is
+# edition 2024 and has its own Cargo.lock). This keeps a separate lockfile and target
+# dir under src-tauri, as the stock Tauri v2 scaffold does.
+[workspace]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

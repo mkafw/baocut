@@ -1,0 +1,4 @@
+# Tauri build artifacts (stock scaffold): the bundled target dir and the generated
+# capabilities schemas. Cargo.lock IS committed: the Tauri shell is a binary app.
+/target/
+/gen/schemas/
