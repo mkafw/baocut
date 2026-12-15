@@ -203,7 +203,6 @@ pub fn run() {
             ping,
             write_recording,
             set_locale,
-            set_locale
             get_connection
         ])
         .run(tauri::generate_context!())
