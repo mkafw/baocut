@@ -49,8 +49,13 @@ jobs:
 
       - name: Verify renderer output
         run: |
-          test -f packages/ui/dist-tauri/index.html && echo "index.html OK"
-          ls packages/ui/dist-tauri/assets/ | head -3
+          # Tauri 固定加载 index.html（build:tauri-ui 会把 index-tauri.html 拷成 index.html）。
+          # `test -f && echo` 不会让 bash -e 退出（&& 列表里非末尾命令豁免），必须用 `|| exit 1`。
+          test -f packages/ui/dist-tauri/index.html || { echo "缺少 Tauri 入口 index.html"; exit 1; }
+          test -d packages/ui/dist-tauri/assets || { echo "缺少 assets/"; exit 1; }
+          test -f packages/ui/dist-tauri/generated/editor.wasm || { echo "缺少 editor.wasm"; exit 1; }
+          ls packages/ui/dist-tauri/
+          echo "Tauri renderer OK"
 
       - name: cargo check (Tauri shell compiles)
         run: |
