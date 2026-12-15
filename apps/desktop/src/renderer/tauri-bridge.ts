@@ -9,7 +9,21 @@ import { open as dialogOpen, save as dialogSave } from '@tauri-apps/plugin-dialo
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
-import type { HostBridge, PickFilesOptions, PickSavePathOptions, SaveFileOptions } from '@baocut/ui';
+import { check as updaterCheck, type Update } from '@tauri-apps/plugin-updater';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { getVersion } from '@tauri-apps/api/app';
+import type {
+  AppUpdateInfo,
+  AppUpdateNotice,
+  AppUpdatePrefs,
+  AppUpdateSnapshot,
+  AppUpdateState,
+  HostBridge,
+  PickFilesOptions,
+  PickSavePathOptions,
+  SaveFileOptions,
+  UpdatesHost,
+} from '@baocut/ui';
 
 /** 从 userAgent 推断平台，供界面做 `!== 'web'` / `=== 'darwin'` 的分支。 */
 function detectPlatform(): string {
@@ -44,6 +58,139 @@ function saveDialogPath(options: PickSavePathOptions): string | undefined {
 
 function filtersToDialog(filters?: Array<{ name: string; extensions: string[] }>): unknown {
   return filters?.map((f) => ({ name: f.name, extensions: f.extensions }));
+}
+
+// M4a: 应用自动更新（架构设计 §2.6、设计稿 §17.7）。
+// Electron 的状态机在 apps/desktop/src/main/app-update-rules.ts；这里在渲染端用官方
+// `tauri-plugin-updater` 复刻：检查 → 有新版本 → 后台下载（100% 后是校验段）→ 就位 → 重启安装。
+// 下载完成从不自动重启；`install()` 才起换包（Tauri 在 Linux 上装完要重启应用才生效）。
+// fork 没有更新源时 `check()` 会失败并进 error 态，界面据 `failure: 'check'` 出文案。
+const RELEASES_URL = 'https://github.com/mkafw/baocut/releases';
+
+function buildUpdates(): UpdatesHost {
+  // 当前运行版本（渲染端拿不到 build 号，先填 0；版本在首次 get() 时从 app 取）。
+  const current = { version: '0.0.0', build: 0 };
+  let state: AppUpdateState = { k: 'idle' };
+  let lastCheckAt: number | null = null;
+  let pending: Update | null = null;
+  let pendingInfo: AppUpdateInfo | null = null;
+  const stateListeners = new Set<(s: AppUpdateSnapshot) => void>();
+  const noticeListeners = new Set<(n: AppUpdateNotice) => void>();
+
+  const snapshot = (): AppUpdateSnapshot => ({ state, lastCheckAt, current });
+  const setState = (next: AppUpdateState): void => {
+    state = next;
+    for (const l of stateListeners) l(snapshot());
+  };
+
+  const infoOf = (u: Update): AppUpdateInfo => {
+    const raw = (u.rawJson ?? {}) as Record<string, unknown>;
+    return {
+      version: u.version,
+      build: Number(raw.build ?? 0),
+      date: u.date ?? '',
+      minimumSystemVersion: (raw.minimumSystemVersion as string | null) ?? null,
+      notes: u.body ?? '',
+      notesLocalized: (raw.notesLocalized as Record<string, string>) ?? {},
+      format: (raw.format as AppUpdateInfo['format']) ?? 'zip',
+      url: (raw.url as string) ?? '',
+      size: Number(raw.size ?? 0),
+      sha256: (raw.sha256 as string) ?? '',
+    };
+  };
+
+  const host: UpdatesHost = {
+    async get() {
+      if (current.version === '0.0.0') {
+        try {
+          current.version = await getVersion();
+        } catch {
+          // 拿不到就用占位；不影响更新流程。
+        }
+      }
+      return snapshot();
+    },
+
+    // 自动检查偏好由 Runtime 持有；无更新源时主进程不做自动检查，这里只记下配置。
+    configure(_prefs: AppUpdatePrefs): void {},
+
+    async check(): Promise<void> {
+      setState({ k: 'checking' });
+      try {
+        const update = await updaterCheck();
+        lastCheckAt = Math.floor(Date.now() / 1000);
+        if (!update) {
+          setState({ k: 'upToDate' });
+          return;
+        }
+        pending = update;
+        pendingInfo = infoOf(update);
+        setState({ k: 'available', info: pendingInfo });
+      } catch {
+        lastCheckAt = Math.floor(Date.now() / 1000);
+        setState({ k: 'error', failure: 'check', info: null });
+      }
+    },
+
+    async download(): Promise<void> {
+      if (!pending || !pendingInfo) return;
+      let contentLength: number | null = null;
+      let downloaded = 0;
+      setState({ k: 'downloading', info: pendingInfo, pct: 0 });
+      try {
+        await pending.download((event) => {
+          if (event.event === 'Started') {
+            contentLength = event.data.contentLength ?? null;
+            downloaded = 0;
+            setState({ k: 'downloading', info: pendingInfo, pct: 0 });
+          } else if (event.event === 'Progress') {
+            downloaded += event.data.chunkLength;
+            const pct = contentLength ? Math.min(100, Math.round((downloaded / contentLength) * 100)) : 0;
+            setState({ k: 'downloading', info: pendingInfo, pct });
+          } else if (event.event === 'Finished') {
+            setState({ k: 'ready', info: pendingInfo, path: '' });
+          }
+        });
+      } catch {
+        setState({ k: 'error', failure: 'download', info: pendingInfo });
+      }
+    },
+
+    async cancel(): Promise<void> {
+      if (pending) {
+        await pending.close().catch(() => {});
+        pending = null;
+      }
+      if (pendingInfo) setState({ k: 'available', info: pendingInfo });
+    },
+
+    async install(): Promise<void> {
+      if (!pending || !pendingInfo) return;
+      setState({ k: 'installing', info: pendingInfo });
+      try {
+        await pending.install();
+        await relaunch();
+      } catch {
+        setState({ k: 'error', failure: 'install', info: pendingInfo });
+      }
+    },
+
+    async openDownloadPage(): Promise<void> {
+      await openUrl(RELEASES_URL);
+    },
+
+    onState(listener: (s: AppUpdateSnapshot) => void): () => void {
+      stateListeners.add(listener);
+      return () => stateListeners.delete(listener);
+    },
+
+    onNotice(listener: (n: AppUpdateNotice) => void): () => void {
+      noticeListeners.add(listener);
+      return () => noticeListeners.delete(listener);
+    },
+  };
+
+  return host;
 }
 
 export function buildTauriHost(): HostBridge {
@@ -204,32 +351,8 @@ export function buildTauriHost(): HostBridge {
       },
     },
 
-    // TODO(M4): 应用自动更新（检查/下载/安装状态机）。M2 报「不支持」，界面隐藏更新入口。
-    updates: {
-      get(): Promise<{ state: { k: string; why?: string }; lastCheckAt: string | null; current: { version: string; build: number } }> {
-        return Promise.resolve({
-          state: { k: 'unsupported', why: 'dev' },
-          lastCheckAt: null,
-          current: { version: '0.0.0', build: 0 },
-        });
-      },
-      configure(): void {},
-      check(): Promise<unknown> {
-        return Promise.resolve(null);
-      },
-      download(): Promise<unknown> {
-        return Promise.resolve(null);
-      },
-      cancel(): void {},
-      install(): void {},
-      openDownloadPage(): void {},
-      onState(): () => void {
-        return () => {};
-      },
-      onNotice(): () => void {
-        return () => {};
-      },
-    },
+    // M4a: 应用自动更新（官方 updater 插件驱动的状态机，见上方 buildUpdates）。
+    updates: buildUpdates(),
 
     // TODO(M4): 屏幕录制（启动器/覆盖层/控制条/摄像头浮窗 + 全局快捷键 + 托盘）。M2 空桩。
     recording: {
